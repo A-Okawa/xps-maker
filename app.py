@@ -150,7 +150,7 @@ APP_VERSION = "2026.11.27"
 STATUS_RANK = {"PASS": 0, "CAUTION": 1, "WARNING": 2, "FAIL": 3}
 _SPEC_EXACT = ("spectrum", "intensity", "counts", "cps")
 
-CRIT_READ   = "読めない=FAIL／文字コードの読み飛ばし・ヘッダーなしと判断=CAUTION"
+CRIT_READ   = "読めない=FAIL／文字コードの読み飛ばし・先頭行の読み飛ばし・ヘッダーなしと判断=CAUTION"
 CRIT_ASSIGN = "列名で特定=PASS／推定で割り当て・合計曲線らしい成分列=WARNING／強度列なし=FAIL"
 CRIT_VALID  = "エネルギーと強度がともに数値の点が2点未満=FAIL"
 CRIT_NAN    = "途中の行の欠損=WARNING（補間せず線が途切れる）／先頭・末尾の行のみ=CAUTION"
@@ -173,13 +173,30 @@ def parse_xps_csv_core(file_bytes: bytes) -> dict:
     meta = {
         "sha256": hashlib.sha256(file_bytes).hexdigest(),
         "size_bytes": len(file_bytes),
-        "decode_errors": file_bytes.decode("utf-8", errors="replace").count("�"),
-        "headerless": False, "n_columns": 0, "n_rows": 0, "columns": [],
+        "decode_errors": file_bytes.decode("utf-8", errors="replace").count("\ufffd"),
+        "headerless": False, "skipped_lines": [], "n_columns": 0, "n_rows": 0, "columns": [],
         "assign": {}, "spectrum_source": None, "unused": [], "error": None,
     }
     result = {"energy": None, "spectrum": None, "composite": None, "background": None,
               "components": [], "component_names": [], "meta": meta}
-    content = file_bytes.decode("utf-8", errors="ignore").lstrip("﻿")
+    content = file_bytes.decode("utf-8", errors="ignore").lstrip("\ufeff")
+    # 先頭のメタデータ行（例：装置ソフトが出力する "Full" "Sur1" など）を読み飛ばす。
+    # 最初に「カンマ区切りで先頭2つが数値の行」をデータの始まりとし、
+    # その直前の行が2列以上の文字列ならヘッダー行として使う。
+    lines = content.splitlines()
+
+    def _numeric_row(line):
+        f = [x.strip() for x in line.split(",")]
+        return len(f) >= 2 and _is_number(f[0]) and _is_number(f[1])
+
+    first = next((k for k, ln in enumerate(lines) if _numeric_row(ln)), None)
+    if first is not None and first > 0:
+        prev = lines[first - 1]
+        has_header = len(prev.split(",")) >= 2 and not _numeric_row(prev)
+        start = first - 1 if has_header else first
+        if start > 0:
+            meta["skipped_lines"] = [ln.strip() for ln in lines[:start]]
+            content = "\n".join(lines[start:])
     try:
         df = pd.read_csv(io.StringIO(content))
         # 1行目がすべて数値ならヘッダーなしの CSV とみなし、1行目もデータとして読み直す
@@ -290,6 +307,10 @@ def evaluate_file(d: dict, x_lo=None, x_hi=None) -> list:
     if m["decode_errors"]:
         status = "CAUTION"
         notes.append(f"UTF-8 として読めない文字 {m['decode_errors']} 個を読み飛ばしました（列名が文字化けしている可能性）")
+    if m.get("skipped_lines"):
+        status = "CAUTION"
+        shown = "／".join(x if x else "（空行）" for x in m["skipped_lines"][:6])
+        notes.append(f"先頭の {len(m['skipped_lines'])} 行をデータ以外の行として読み飛ばしました：{shown}")
     if m["headerless"]:
         status = "CAUTION"
         notes.append("1行目が数値のためヘッダーなしと判断し、1行目もデータとして読みました")
@@ -652,6 +673,27 @@ if xps_files:
 
     xlim_lo, xlim_hi = get_xlim()
 
+    # 表示範囲に対して目盛りが多すぎる（ラベルが重なる）場合は、間隔を自動で広げる
+    def _nice_step(span, max_ticks):
+        k = 0
+        while True:
+            for m in (1, 2, 5):
+                step = m * 10 ** k
+                if span / step <= max_ticks:
+                    return float(step)
+            k += 1
+
+    _span = abs(xlim_hi - xlim_lo)
+    major_eff, minor_eff, tick_note = major_tick, minor_tick, ""
+    if _span > 0 and _span / major_tick > 25:
+        major_eff = max(major_tick, _nice_step(_span, 12))
+        tick_note = f"主目盛り {major_tick:g} → {major_eff:g} eV"
+    if show_minor and minor_tick and _span > 0 and _span / minor_tick > 150:
+        minor_eff = max(minor_tick, major_eff / 5)
+        tick_note += ("、" if tick_note else "") + f"副目盛り {minor_tick:g} → {minor_eff:g} eV"
+    if tick_note:
+        st.sidebar.caption(f"⚠️ 表示範囲（{_span:g} eV）に対して目盛りが細かすぎるため、自動で広げています：{tick_note}")
+
     # ===== 成分色取得ヘルパー =====
     def get_comp_color(file_idx, comp_idx):
         g         = st.session_state.get(f"comp_group_{_fids[file_idx]}_{comp_idx}", comp_idx + 1)
@@ -793,10 +835,10 @@ if xps_files:
         else:
             ax.set_xlim(xlim_lo, xlim_hi)
 
-        ax.xaxis.set_major_locator(MultipleLocator(major_tick))
+        ax.xaxis.set_major_locator(MultipleLocator(major_eff))
         ax.tick_params(which="major", axis="x", length=5, direction="in")
         if show_minor and minor_tick:
-            ax.xaxis.set_minor_locator(MultipleLocator(minor_tick))
+            ax.xaxis.set_minor_locator(MultipleLocator(minor_eff))
             ax.tick_params(which="minor", axis="x", length=2.5, direction="in")
 
         ax.set_xlabel("Binding Energy (eV)")
@@ -845,6 +887,7 @@ if xps_files:
                 "size_bytes": _parsed[i]["meta"]["size_bytes"],
                 "rows_read": _parsed[i]["meta"]["n_rows"],
                 "headerless": _parsed[i]["meta"]["headerless"],
+                "skipped_leading_lines": _parsed[i]["meta"].get("skipped_lines", []),
                 "column_assignment": _parsed[i]["meta"]["assign"],
                 "spectrum_column_source": _parsed[i]["meta"]["spectrum_source"],
                 "unused_columns": _parsed[i]["meta"]["unused"],
@@ -862,6 +905,7 @@ if xps_files:
                 "show_background": show_background, "show_components": show_components,
                 "fill_components": fill_components, "show_legend": show_legend,
                 "major_tick_eV": major_tick, "show_minor": show_minor, "minor_tick_eV": minor_tick,
+                "major_tick_eV_applied": major_eff, "minor_tick_eV_applied": minor_eff,
                 "side_labels": {"show": show_side_labels, "side": label_side, "fontsize": label_fontsize,
                                 "offset_x_eV": label_offset_x, "offset_y": label_offset_y},
                 "background_style": {"color": bg_color, "alpha": bg_alpha, "line_width": bg_line_width},
@@ -957,9 +1001,9 @@ if xps_files:
                 ))
 
         x_range = [xlim_hi, xlim_lo] if reverse_x else [xlim_lo, xlim_hi]
-        minor_cfg = dict(ticks="inside", dtick=minor_tick, showgrid=False) if (show_minor and minor_tick) else {}
+        minor_cfg = dict(ticks="inside", dtick=minor_eff, showgrid=False) if (show_minor and minor_tick) else {}
         pfig.update_xaxes(
-            range=x_range, dtick=major_tick, ticks="inside",
+            range=x_range, dtick=major_eff, ticks="inside",
             showline=True, linecolor="black", mirror=False,
             showgrid=False, zeroline=False,
             tickfont=dict(color="black", size=font_size),
@@ -1063,6 +1107,8 @@ if xps_files:
                             f"BG・成分も同じ係数で変換。積み上げ間隔 {global_offset:g}")
             else:
                 st.markdown("- 正規化：なし（強度は元データのまま。縦位置を足すだけ）")
+            if tick_note:
+                st.markdown(f"- 目盛り間隔：表示範囲が広いため自動で変更（{tick_note}）")
             st.markdown("- 欠損・数値でない点：補間せず、線を途切れさせて描画")
             st.markdown("- スムージング・バックグラウンド差し引き・点の削除・単位変換：行っていない")
             _tbl = []
@@ -1102,7 +1148,7 @@ if xps_files:
             x_min_xps, x_max_xps, reverse_x,
             show_spectrum, show_composite, show_background, show_components, fill_components,
             show_legend, tuple(labels), tuple(colors_sel), tuple(visibles),
-            major_tick, show_minor, minor_tick,
+            major_tick, show_minor, minor_tick, major_eff, minor_eff,
             show_side_labels, label_side, label_fontsize, label_offset_x, label_offset_y,
             bg_color, bg_alpha, comp_alpha, show_comp_labels, comp_label_fontsize,
             fig_width, fig_height, dpi_export, font_size,

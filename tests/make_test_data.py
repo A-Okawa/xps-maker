@@ -75,3 +75,7 @@ pd.DataFrame({"Binding Energy": E, "Spectrum": np.full(E.size, 500.0)}).to_csv(
 # 空ファイル
 write("TEST_empty.csv", "")
 print("written to", OUT)
+# 先頭にメタデータ行がある広範囲スペクトル（装置ソフト出力のサーベイ形式を模したもの）
+E2 = np.round(np.arange(1200, -10, -0.8), 4)
+I2 = 2000 + 15 * E2 + 40000 * np.exp(-((E2 - 531.6) / 1.2) ** 2)
+write("TEST_survey_meta.csv", "Full\r\n \r\nSur1\r\n1\r\n" + "".join(f"{e:.4f},{v:.4f}\r\n" for e, v in zip(E2, I2)) + "\r\n\r\n")

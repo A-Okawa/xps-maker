@@ -114,6 +114,14 @@ check("空ファイル: 例外を出さず FAIL", d["meta"]["error"] is not None
 it = evaluate(load("TEST_normal_A.csv"), 300.0, 310.0)
 check("範囲外: 表示範囲内の点数 WARNING", status_of(it, "表示範囲内の点数") == "WARNING")
 
+# --- 先頭にメタデータ行（サーベイ形式） ---
+d = load("TEST_survey_meta.csv"); it = evaluate(d)
+check("メタデータ行: 4 行を読み飛ばす", len(d["meta"]["skipped_lines"]) == 4, d["meta"]["skipped_lines"])
+check("メタデータ行: 1点目が 1200 eV・全 1513 点", d["energy"][0] == 1200.0 and np.isfinite(d["energy"]).sum() == 1513,
+      (d["energy"][:2], np.isfinite(d["energy"]).sum()))
+check("メタデータ行: 読み込み CAUTION、総合は FAIL でない", status_of(it, "読み込み") == "CAUTION"
+      and worst([x["status"] for x in it]) in ("PASS", "CAUTION"), [(x["item"], x["status"]) for x in it])
+
 # --- 判定の集約 ---
 check("集約: FAIL は他の PASS で相殺されない", worst(["PASS", "PASS", "FAIL"]) == "FAIL")
 check("集約: 項目なしは PASS にしない", worst([]) == "NOT EVALUATED")
