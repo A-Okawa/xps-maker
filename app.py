@@ -410,6 +410,20 @@ def evaluate_file(d: dict, x_lo=None, x_hi=None) -> list:
 _parse_xps_csv = st.cache_data(show_spinner=False)(parse_xps_csv_core)
 
 
+def _keep_widget_value(value_key: str, widget_key: str) -> None:
+    """入力欄の値を保存用のキーに写す。ファイル削除などで入力欄がもう無い場合は何もしない。"""
+    try:
+        v = st.session_state.get(widget_key)
+    except Exception:
+        return
+    if v is None:
+        return
+    try:
+        st.session_state[value_key] = float(v)
+    except (TypeError, ValueError):
+        pass
+
+
 @st.cache_resource(show_spinner=False)
 def _git_commit() -> str:
     try:
@@ -587,7 +601,7 @@ if xps_files:
                         if normalize:
                             vkey, wkey = f"_offv_norm_{fid}", f"w_off_norm_{fid}"
                             def _keep_norm(vk=vkey, wk=wkey):
-                                st.session_state[vk] = float(st.session_state[wk])
+                                _keep_widget_value(vk, wk)
                             st.session_state[wkey] = float(min(15.0, max(-5.0, st.session_state.get(vkey, 0.0))))
                             st.slider("オフセット調整", min_value=-5.0, max_value=15.0,
                                       step=0.05, key=wkey, on_change=_keep_norm)
@@ -595,9 +609,9 @@ if xps_files:
                             vkey = f"_offv_raw_{fid}"
                             skey, nkey = f"w_off_raw_{fid}", f"w_offnum_raw_{fid}"
                             def _keep_raw(vk=vkey, wk=skey):
-                                st.session_state[vk] = float(st.session_state[wk])
+                                _keep_widget_value(vk, wk)
                             def _keep_raw_num(vk=vkey, wk=nkey):
-                                st.session_state[vk] = float(st.session_state[wk])
+                                _keep_widget_value(vk, wk)
                             _cur = float(st.session_state.get(vkey, 0.0))
                             st.session_state[skey] = float(min(_raw_off_hi, max(_raw_off_lo, _cur)))
                             st.session_state[nkey] = _cur
